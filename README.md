@@ -125,6 +125,11 @@ panics propagate. Discard the interrupted instance; create a new one for a
 later call. An interrupt does not unblock a host import or roll back work
 already performed. Without the flag, neither the API nor the checks are emitted.
 
+Fork maintenance: track `ncruces/wasm2go#75` (Cancellation). When a release
+implements it, check that it can interrupt a running instance without affecting
+another. If it meets that contract, prefer the upstream implementation and
+retire this patch.
+
 ## Bugs
 
 If you suspect `wasm2go` is producing invalid code,
