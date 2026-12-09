@@ -16,6 +16,9 @@ var modRecvList = &ast.FieldList{List: []*ast.Field{{
 
 func (t *translator) createModuleStruct() ast.Decl {
 	var fields []*ast.Field
+	if *interruptible {
+		fields = append(fields, &ast.Field{Names: []*ast.Ident{newID("interrupted")}, Type: &ast.SelectorExpr{X: newID("atomic"), Sel: newID("Bool")}})
+	}
 	// Tables: owned are []any; imported *[]any.
 	for _, tab := range t.tables {
 		var typ ast.Expr = &ast.ArrayType{Elt: newID("any")}

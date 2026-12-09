@@ -95,6 +95,8 @@ Usage: wasm2go [option]... [input.wasm]
         go:embed data sections from a .dat file
   -nanbox
         attempt to canonicalize NaNs
+  -interruptible
+        emit per-instance interruption checks
   -nohost
         don't generate interfaces for imports
   -noopt
@@ -112,6 +114,16 @@ Usage: wasm2go [option]... [input.wasm]
   -version
         print version and exit
 ```
+
+### Interrupting a running module
+
+Generate with `-interruptible` to add `(*Module).Interrupt()`. Another
+goroutine may call it to request that this instance stop. At the next
+generated function entry or loop header, execution panics with a value of
+type `Interrupted`. Recover that type at the call boundary and let unrelated
+panics propagate. Discard the interrupted instance; create a new one for a
+later call. An interrupt does not unblock a host import or roll back work
+already performed. Without the flag, neither the API nor the checks are emitted.
 
 ## Bugs
 

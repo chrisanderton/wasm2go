@@ -35,6 +35,9 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 	fn.translator = t
 	fn.decl.Body = body
 	fn.blocks = []funcBlock{{body: body}}
+	if *interruptible {
+		fn.emit(interruptCheck())
+	}
 
 	numVars, err := readLEB128(t.in)
 	if err != nil {
@@ -194,6 +197,9 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 
 			fn.emit(stmt)
 			fn.blocks.append(childBlk)
+			if *interruptible && opcode == 0x03 {
+				fn.emit(interruptCheck())
+			}
 
 		case 0x05: // else
 			// Set the results of the if branch.

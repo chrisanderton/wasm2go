@@ -212,6 +212,18 @@ func translate(r io.Reader, w io.Writer) error {
 	}
 
 	// Resolve and add imports.
+	if *interruptible {
+		api, err := parser.ParseFile(fset, "interrupt.go", `package generated
+type Interrupted struct{}
+func (Interrupted) Error() string { return "module interrupted" }
+func (m *Module) Interrupt() { m.interrupted.Store(true) }
+func (m *Module) checkInterrupt() { if m.interrupted.Load() { panic(Interrupted{}) } }
+`, 0)
+		if err != nil {
+			return err
+		}
+		t.out.Decls = append(t.out.Decls, api.Decls...)
+	}
 	ast.Inspect(&t.out, t.resolveImports)
 	if len(t.packages) > 0 {
 		specs := make([]ast.Spec, 0, len(t.data))
