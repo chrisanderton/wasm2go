@@ -1,5 +1,14 @@
 # A Wasm to Go translator
 
+This is a fork of [ncruces/wasm2go](https://github.com/ncruces/wasm2go).
+The [`feature/interruptible-modules` branch](https://github.com/chrisanderton/wasm2go/tree/feature/interruptible-modules#interrupting-a-running-module)
+adds one opt-in feature: generate with `-interruptible` so a caller can stop
+one running module without stopping other instances. Without the flag,
+generated modules behave as they do upstream.
+
+The upstream proposal is [ncruces/wasm2go#75: Cancellation](https://github.com/ncruces/wasm2go/issues/75).
+We plan to retire the patch when an upstream release supports interrupting one instance independently.
+
 To translate a Wasm module to Go, use the following command:
 ```
 wasm2go < input.wasm > output.go
@@ -124,11 +133,6 @@ type `Interrupted`. Recover that type at the call boundary and let unrelated
 panics propagate. Discard the interrupted instance; create a new one for a
 later call. An interrupt does not unblock a host import or roll back work
 already performed. Without the flag, neither the API nor the checks are emitted.
-
-Fork maintenance: track `ncruces/wasm2go#75` (Cancellation). When a release
-implements it, check that it can interrupt a running instance without affecting
-another. If it meets that contract, prefer the upstream implementation and
-retire this patch.
 
 ## Bugs
 
