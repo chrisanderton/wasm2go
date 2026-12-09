@@ -25,22 +25,31 @@ type wasmMemory struct {
 }
 
 func (m *Module) fn0() int32 {
-	_ = int32(memory_grow(&m.memory, int64(i32(1)), maxMem))
-	return i32(12345)
+	_ = int32(memory_grow(&m.memory, int64(1), maxMem))
+	return int32(12345)
 }
 func (m *Module) Xtest() int32 {
 	t0 := m.fn0()
-	store32(m.memory, uint32(i32(0)), uint32(t0))
-	t1 := int32(load32(m.memory, uint32(i32(0))))
+	mem := m.memory
+	store32(mem, uint32(0), uint32(t0))
+	t1 := int32(load32(mem, uint32(0)))
 	return t1
+}
+func (m *Module) Xgrow_mid() int32 {
+	var v0 int32
+	mem := m.memory
+	t0 := int32(len(mem) >> 16)
+	v0 = t0 << 16
+	t1 := m.fn0()
+	mem = m.memory
+	store32(mem, uint32(v0), uint32(t1))
+	t2 := int32(load32(mem, uint32(v0)))
+	return t2
 }
 func (m *Module) Xsize() int32 {
 	t0 := int32(len(m.memory) >> 16)
 	return t0
 }
-
-//go:nosplit
-func i32(x int32) int32 { return x }
 
 //go:nosplit
 func load32[T uint32 | uint64](mem []byte, addr T) uint32 {

@@ -14,7 +14,6 @@ func (t *translator) constI32() (ast.Expr, error) {
 		return nil, err
 	}
 
-	t.helpers.add("i32")
 	// This prevents constant folding/propagation.
 	return &ast.CallExpr{Fun: newID("i32"), Args: []ast.Expr{intLit(v)}}, nil
 }
@@ -25,7 +24,6 @@ func (t *translator) constI64() (ast.Expr, error) {
 		return nil, err
 	}
 
-	t.helpers.add("i64")
 	// This prevents constant folding/propagation.
 	return &ast.CallExpr{Fun: newID("i64"), Args: []ast.Expr{intLit(v)}}, nil
 }
@@ -39,12 +37,8 @@ func (t *translator) constF32() (ast.Expr, error) {
 	f := math.Float32frombits(v)
 	if -math.MaxFloat32 <= f && f <= +math.MaxFloat32 && (v == 0 || f != 0) {
 		a := []ast.Expr{&ast.BasicLit{Kind: token.FLOAT, Value: formatFloat(float64(f), 32)}}
-		if (f == 0 || f == 1 || f == -1) && *nanbox {
-			t.helpers.add("f32")
-			// This prevents constant folding/propagation.
-			return &ast.CallExpr{Fun: newID("f32"), Args: a}, nil
-		}
-		return &ast.CallExpr{Fun: newID("float32"), Args: a}, nil
+		// This prevents constant folding/propagation.
+		return &ast.CallExpr{Fun: newID("f32"), Args: a}, nil
 	}
 
 	// Infinities, NaN, negative zero.
@@ -63,12 +57,8 @@ func (t *translator) constF64() (ast.Expr, error) {
 	f := math.Float64frombits(v)
 	if -math.MaxFloat64 <= f && f <= +math.MaxFloat64 && (v == 0 || f != 0) {
 		a := []ast.Expr{&ast.BasicLit{Kind: token.FLOAT, Value: formatFloat(f, 64)}}
-		if (f == 0 || f == 1 || f == -1) && *nanbox {
-			t.helpers.add("f64")
-			// This prevents constant folding/propagation.
-			return &ast.CallExpr{Fun: newID("f64"), Args: a}, nil
-		}
-		return &ast.CallExpr{Fun: newID("float64"), Args: a}, nil
+		// This prevents constant folding/propagation.
+		return &ast.CallExpr{Fun: newID("f64"), Args: a}, nil
 	}
 
 	// Infinities, NaN, negative zero.

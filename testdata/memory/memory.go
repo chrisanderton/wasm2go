@@ -15,7 +15,7 @@ type Module struct {
 func New() *Module {
 	m := new(Module)
 	m.memory = make([]byte, 65536)
-	memory_init(m.memory, data0, uint32(i32(0)), 0, len(data0))
+	memory_init(m.memory, data0, uint32(0), 0, len(data0))
 	return m
 }
 
@@ -33,7 +33,7 @@ func (m *wasmMemory) Slice() *[]byte {
 	return &m.memory
 }
 func (m *wasmMemory) Grow(delta, max int64) int64 {
-	return memory_grow(&m.memory, delta, max)
+	return memory_grow(&m.memory, delta, min(max, maxMem))
 }
 func (m *Module) Xwasm_grow(v0 int32) int32 {
 	t0 := int32(memory_grow(&m.memory, int64(v0), maxMem))
@@ -57,9 +57,6 @@ func (m *Module) Xread_as_i8u(v0 int32) int32 {
 func (m *Module) Xmemory() Memory {
 	return &m.wasmMemory
 }
-
-//go:nosplit
-func i32(x int32) int32 { return x }
 
 //go:nosplit
 func load32[T uint32 | uint64](mem []byte, addr T) uint32 {

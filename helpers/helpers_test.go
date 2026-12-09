@@ -24,9 +24,19 @@ func Test_i64(t *testing.T) {
 	_ = int64(1) / i64(0)
 }
 
-func Test_f32_const(t *testing.T) {
+func Test_f32(t *testing.T) {
+	// Must compile and preserve IEEE-754 semantics.
+	if b := math.Float32bits(-f32(0)); b != 0x80000000 {
+		t.Errorf("%x", b)
+	}
+	if b := math.Float32bits(f32(1) / f32(0)); b != 0x7f800000 {
+		t.Errorf("%x", b)
+	}
+	if b := math.Float32bits(f32(1e38) * f32(1e38)); b != 0x7f800000 {
+		t.Errorf("%x", b)
+	}
 	if strings.HasPrefix(runtime.GOARCH, "mips") {
-		t.SkipNow()
+		return
 	}
 	t1 := math.Float32frombits(0x7fa00000)
 	t2 := t1 * f32(1)
@@ -36,9 +46,19 @@ func Test_f32_const(t *testing.T) {
 	}
 }
 
-func Test_f64_const(t *testing.T) {
+func Test_f64(t *testing.T) {
+	// Must compile and preserve IEEE-754 semantics.
+	if b := math.Float64bits(-f64(0)); b != 0x8000000000000000 {
+		t.Errorf("%x", b)
+	}
+	if b := math.Float64bits(f64(1) / f64(0)); b != 0x7ff0000000000000 {
+		t.Errorf("%x", b)
+	}
+	if b := math.Float64bits(f64(1e308) * f64(1e308)); b != 0x7ff0000000000000 {
+		t.Errorf("%x", b)
+	}
 	if strings.HasPrefix(runtime.GOARCH, "mips") {
-		t.SkipNow()
+		return
 	}
 	t1 := math.Float64frombits(0x7ff4000000000000)
 	t2 := t1 * f64(1)
@@ -390,6 +410,52 @@ func Test_f64_max(t *testing.T) {
 	got := f64_max(0, math.Float64frombits(0x8000000000000000))
 	if math.Float64bits(got) != 0 {
 		t.Errorf("f64_max(+0, -0) = %f, want +0", got)
+	}
+}
+
+func Test_f32_canon(t *testing.T) {
+	tests := []struct {
+		in, want uint32
+	}{
+		{0x00000000, 0x00000000}, // +0
+		{0x80000000, 0x80000000}, // -0
+		{0x3fc00000, 0x3fc00000}, // 1.5
+		{0x7f800000, 0x7f800000}, // +Inf
+		{0xff800000, 0xff800000}, // -Inf
+		{0x7f800001, 0x7fc00000}, // +sNaN
+		{0xffa00000, 0x7fc00000}, // -sNaN
+		{0x7fc00001, 0x7fc00000}, // non-canonical qNaN (math.NaN)
+		{0x7fc00000, 0x7fc00000}, // +canonical qNaN
+		{0xffc00000, 0x7fc00000}, // -canonical qNaN
+	}
+	for _, tt := range tests {
+		got := math.Float32bits(f32_canon(math.Float32frombits(tt.in)))
+		if got != tt.want {
+			t.Errorf("f32_canon(%08x) = %08x, want %08x", tt.in, got, tt.want)
+		}
+	}
+}
+
+func Test_f64_canon(t *testing.T) {
+	tests := []struct {
+		in, want uint64
+	}{
+		{0x0000000000000000, 0x0000000000000000}, // +0
+		{0x8000000000000000, 0x8000000000000000}, // -0
+		{0x3ff8000000000000, 0x3ff8000000000000}, // 1.5
+		{0x7ff0000000000000, 0x7ff0000000000000}, // +Inf
+		{0xfff0000000000000, 0xfff0000000000000}, // -Inf
+		{0x7ff0000000000001, 0x7ff8000000000000}, // +sNaN
+		{0xfff4000000000000, 0x7ff8000000000000}, // -sNaN
+		{0x7ff8000000000001, 0x7ff8000000000000}, // non-canonical qNaN (math.NaN)
+		{0x7ff8000000000000, 0x7ff8000000000000}, // +canonical qNaN
+		{0xfff8000000000000, 0x7ff8000000000000}, // -canonical qNaN
+	}
+	for _, tt := range tests {
+		got := math.Float64bits(f64_canon(math.Float64frombits(tt.in)))
+		if got != tt.want {
+			t.Errorf("f64_canon(%016x) = %016x, want %016x", tt.in, got, tt.want)
+		}
 	}
 }
 

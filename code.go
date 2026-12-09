@@ -120,17 +120,21 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 				cond = fn.popCond()
 			}
 
+			stackPos := len(fn.stack)
+			if !blk.unreachable {
+				stackPos -= len(bt.params)
+			}
 			childBlk := funcBlock{
 				typ:         bt,
 				body:        &ast.BlockStmt{},
-				stackPos:    len(fn.stack) - len(bt.params),
+				stackPos:    stackPos,
 				unreachable: blk.unreachable,
 				ifreachable: blk.unreachable,
 				elreachable: blk.unreachable,
 			}
 
 			// Declare block results outside the block.
-			if n := len(bt.results); n > 0 {
+			if n := len(bt.results); n > 0 && !blk.unreachable {
 				res := make([]ast.Expr, n)
 				for i, t := range []byte(bt.results) {
 					tmp := fn.newTempVar()
@@ -155,7 +159,7 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 			// Loops and ifs need to declare them outside the block so
 			// they persist across iterations and are available to
 			// both branches of the statement.
-			if n := len(bt.params); n > 0 && opcode != 0x02 { // params, not a block
+			if n := len(bt.params); n > 0 && opcode != 0x02 && !blk.unreachable { // params, not a block
 				lhs := make([]ast.Expr, n)
 				rhs := make([]ast.Expr, n)
 				for i := n - 1; i >= 0; i-- {
@@ -183,6 +187,8 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 				stmt = childBlk.body
 
 			case 0x03: // loop
+				// Flush pending stack values before recording the loop position.
+				fn.flush()
 				// Remember the loop start position.
 				// Bitwise not makes the zero value useful (not a loop).
 				childBlk.loopPos = ^len(blk.body.List)
@@ -218,17 +224,17 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 			if blk.unreachable {
 				fn.stack = fn.stack[:blk.stackPos:len(fn.stack)]
 			}
-			// Push the if's arguments again for the else branch.
-			// These were constant.
-			for _, p := range blk.params {
-				fn.pushConst(p)
-			}
 			// Create a new block at the same level,
 			// make it the else branch.
 			blk.body = &ast.BlockStmt{}
 			blk.ifStmt.Else = blk.body
 			blk.ifreachable = blk.unreachable
 			blk.unreachable = blk.elreachable
+			// Push the if's arguments again for the else branch.
+			// These were constant.
+			for _, p := range blk.params {
+				fn.pushConst(p)
+			}
 
 		case 0x0b: // end
 			if len(fn.blocks) == 1 { // End of the function body.
@@ -270,11 +276,6 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 			if blk.unreachable {
 				fn.stack = fn.stack[:blk.stackPos:len(fn.stack)]
 			}
-			// Push the results again, for the parent block.
-			// The variables never change again.
-			for _, r := range blk.results {
-				fn.pushConst(r)
-			}
 
 			fn.blocks.pop()
 			parent := fn.blocks.top()
@@ -303,6 +304,12 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 			parent.unreachable = blk.unreachable &&
 				(blk.loopPos != 0 || blk.label == nil &&
 					(blk.ifStmt == nil || blk.ifreachable))
+
+			// Push the results again, for the parent block.
+			// The variables never change again.
+			for _, r := range blk.results {
+				fn.pushConst(r)
+			}
 
 		case 0x0c: // br
 			n, err := readLEB128(t.in)
@@ -449,6 +456,7 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 						fn.pushConst(r)
 					}
 				}
+				fn.memMayGrow()
 			}
 
 		case 0x0f: // return
@@ -726,7 +734,7 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 					&ast.BinaryExpr{
 						X: &ast.CallExpr{
 							Fun:  newID("len"),
-							Args: []ast.Expr{t.memory.selector}},
+							Args: []ast.Expr{fn.mem()}},
 						Op: token.SHR,
 						Y:  literal16,
 					}, t.memory.stype()))
@@ -738,16 +746,17 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 						Sel: newID("Grow")},
 					Args: []ast.Expr{literal0, newID("maxMem")}},
 					t.memory.stype()))
+				fn.memMayGrow()
 
 			default:
 				needsUnsafe("shared memory")
-				fn.helpers.add("atomic_memory_grow")
 				fn.push(convert(&ast.CallExpr{
 					Fun: newID("atomic_memory_grow"),
 					Args: []ast.Expr{
 						&ast.UnaryExpr{Op: token.AND, X: t.memory.selector},
 						literal0, newID("maxMem")}},
 					t.memory.stype()))
+				fn.memMayGrow()
 			}
 
 		case 0x40: // memory.grow
@@ -770,7 +779,6 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 					name = "atomic_memory_grow"
 					needsUnsafe("shared memory")
 				}
-				fn.helpers.add(name)
 				fn.push(convert(&ast.CallExpr{
 					Fun: newID(name),
 					Args: []ast.Expr{
@@ -779,6 +787,7 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 						newID("maxMem")}},
 					t.memory.stype()))
 			}
+			fn.memMayGrow()
 
 		case 0x41: // i32.const
 			e, err := t.constI32()
@@ -1074,8 +1083,11 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 		case 0xba: // f64.convert_i64_u
 			fn.convert("uint64", "float64")
 		case 0xbb: // f64.promote_f32
-			fn.convert("float64")
-
+			expr := convert(fn.pop(), "float64")
+			if *nanbox {
+				expr = &ast.CallExpr{Fun: newID("f64_canon"), Args: []ast.Expr{expr}}
+			}
+			fn.pushPure(expr)
 		case 0xbc: // i32.reinterpret_f32
 			fn.float32bits()
 		case 0xbd: // i64.reinterpret_f64
@@ -1113,7 +1125,7 @@ func (t *translator) readCodeForFunction(fn *funcCompiler) error {
 				return err
 			}
 			// Push to materialize the reference.
-			fn.push(t.functions[index].call)
+			fn.push(convert(t.functions[index].call, "any"))
 
 		case 0xfb: // GC
 			code, err := readLEB128(t.in)

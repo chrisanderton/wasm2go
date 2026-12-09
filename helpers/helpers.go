@@ -19,8 +19,7 @@ func i32(x int32) int32 { return x }
 func i64(x int64) int64 { return x }
 
 // Prevent constant folding/propagation,
-// ensuring correct NaN handling.
-// Only used with nanbox.
+// ensuring IEEE-754 and NaN handling.
 
 //go:nosplit
 func f32(x float32) float32 {
@@ -40,7 +39,7 @@ func f64(x float64) float64 {
 // trap slice bounds checks.
 
 //go:nosplit
-func p64(x int64) uint64 { return uint64(x) >> (uint64(x) >> 63) }
+func ptr64(x int64) uint64 { return uint64(x) >> (uint64(x) >> 63) }
 
 // Detect signed integer overflow.
 // Folded away for constant y.
@@ -142,6 +141,25 @@ func f32_abs(x float32) float32 {
 //go:nosplit
 func f32_copysign(x, y float32) float32 {
 	return math.Float32frombits(math.Float32bits(x)&^(1<<31) | math.Float32bits(y)&(1<<31))
+}
+
+// Canonicalize NaNs from math functions.
+// Only used with nanbox.
+
+//go:nosplit
+func f32_canon(x float32) float32 {
+	if x == x {
+		return x
+	}
+	return math.Float32frombits(0x7fc00000)
+}
+
+//go:nosplit
+func f64_canon(x float64) float64 {
+	if x == x {
+		return x
+	}
+	return math.Float64frombits(0x7ff8000000000000)
 }
 
 // Must return canonical NaNs,

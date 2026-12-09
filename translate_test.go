@@ -18,7 +18,18 @@ import (
 func Test_translate(t *testing.T) {
 	tests := []string{
 		"fib", "loops", "memory", "primes", "recursion", "stack", "table", "trig",
-		"regression/bulk_grow", "regression/oob_trap", "regression/select_effect", "regression/store_grow", "regression/tee_self_loop",
+		"regression/bulk_grow",
+		"regression/data_merge_imported",
+		"regression/data_merge_owned",
+		"regression/dead_block",
+		"regression/float_const",
+		"regression/int_const",
+		"regression/loop_flush",
+		"regression/oob_trap",
+		"regression/ref_func",
+		"regression/select_effect",
+		"regression/store_grow",
+		"regression/tee_self_loop",
 	}
 	if *unsafe {
 		// Shared memory requires unsafe.
@@ -48,38 +59,43 @@ func Test_translate(t *testing.T) {
 	}
 }
 
-// Translates a module together with a provided-imports file, which may
-// reference helpers the module itself does not use.
+// Translates modules together with their provided-imports files.
 func Test_translate_provided(t *testing.T) {
-	const path = "testdata/regression/provided_helper/provided_helper"
-	provided = stringFlags{"testdata/regression/provided_helper/provided.go"}
-	t.Cleanup(func() { provided = nil })
+	for _, name := range []string{"provided_helper", "name_collision"} {
+		t.Run(name, func(t *testing.T) {
+			dir := "testdata/regression/" + name
+			path := dir + "/" + name
+			provided = stringFlags{dir + "/provided.go"}
+			t.Cleanup(func() { provided = nil })
 
-	in, err := os.Open(path + ".wasm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close()
+			in, err := os.Open(path + ".wasm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
 
-	var out bytes.Buffer
-	if err := translate(in, &out); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+".go", out.Bytes(), 0644); err != nil {
-		t.Fatal(err)
+			var out bytes.Buffer
+			if err := translate(in, &out); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+".go", out.Bytes(), 0644); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
 func Test_translateSpecTest(t *testing.T) {
 	name := *pkg
-	*nanbox = true
+	nans := *nanbox
 	*pkg = "wasm2go"
 	t.Cleanup(func() {
-		*nanbox = false
 		*pkg = name
+		*nanbox = nans
 	})
 
 	slices.Sort(skipModules)
+	slices.Sort(nanboxModules)
 	slices.Sort(specHostModules)
 
 	filepath.WalkDir("internal/spectest/", func(path string, d fs.DirEntry, err error) error {
@@ -96,6 +112,10 @@ func Test_translateSpecTest(t *testing.T) {
 			return nil
 		}
 		if ext := filepath.Ext(path); ext == ".wasm" {
+			moduleID := strings.TrimPrefix(filepath.Dir(path), "internal/spectest/")
+			_, found := slices.BinarySearch(nanboxModules, moduleID)
+			*nanbox = nans || found
+
 			in, err := os.Open(path)
 			if err != nil {
 				t.Errorf("%s: %v", path, err)
@@ -363,4 +383,27 @@ var specHostModules = []string{
 
 	"extended-const/data/data.3",
 	"extended-const/elem/elem.3",
+}
+
+// These modules test strict NaN canonicalization
+// and require -nanbox.
+var nanboxModules = []string{
+	"f32/f32.0",
+	"f64/f64.0",
+	"float_misc/float_misc.0",
+	"float_exprs/float_exprs.2",
+	"float_exprs/float_exprs.3",
+	"float_exprs/float_exprs.4",
+	"float_exprs/float_exprs.5",
+	"float_exprs/float_exprs.6",
+	"float_exprs/float_exprs.7",
+	"float_exprs/float_exprs.8",
+	"float_exprs/float_exprs.9",
+	"float_exprs/float_exprs.11",
+	"float_exprs/float_exprs.23",
+	"float_exprs/float_exprs.36",
+	"float_exprs/float_exprs.74",
+	"float_exprs/float_exprs.75",
+	"float_exprs/float_exprs.89",
+	"conversions/conversions.0",
 }

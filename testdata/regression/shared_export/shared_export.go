@@ -39,13 +39,13 @@ func (m *wasmMemory) Slice() *[]byte {
 	return &m.memory
 }
 func (m *wasmMemory) Grow(delta, max int64) int64 {
-	return atomic_memory_grow(&m.memory, delta, max)
+	return atomic_memory_grow(&m.memory, delta, min(max, maxMem))
 }
 func (m *wasmMemory) Waiters() *sync.Map {
 	return m.waiters
 }
 func (m *Module) Xwait0() int32 {
-	t0 := atomic_wait32(m.memory, uint32(i32(0)), uint32(i32(0)), i64(0), m.waiters)
+	t0 := atomic_wait32(m.memory, uint64(0), uint32(0), int64(0), m.waiters)
 	return t0
 }
 func (m *Module) Xmemory() Memory {
@@ -55,24 +55,36 @@ func (m *Module) Xmemory() Memory {
 // Compiler error if endianess is unknown.
 var _ = map[bool]struct{}{big: {}, little: {}}
 
-// go.dev/src/cmd/compile/internal/ssa/config.go
 const (
+	// go.dev/src/vendor/golang.org/x/sys/cpu/endian_big.go
 	big = false ||
-		runtime.GOARCH == "ppc64" || runtime.GOARCH == "s390x" ||
-		runtime.GOARCH == "mips" || runtime.GOARCH == "mips64"
+		runtime.GOARCH == "armbe" || runtime.GOARCH == "arm64be" ||
+		runtime.GOARCH == "m68k" || runtime.GOARCH == "mips" ||
+		runtime.GOARCH == "mips64" || runtime.GOARCH == "mips64p32" ||
+		runtime.GOARCH == "ppc" || runtime.GOARCH == "ppc64" ||
+		runtime.GOARCH == "s390" || runtime.GOARCH == "s390x" ||
+		runtime.GOARCH == "shbe" || runtime.GOARCH == "sparc" ||
+		runtime.GOARCH == "sparc64"
 
+	// go.dev/src/vendor/golang.org/x/sys/cpu/endian_little.go
 	little = false ||
 		runtime.GOARCH == "386" || runtime.GOARCH == "amd64" ||
+		runtime.GOARCH == "amd64p32" || runtime.GOARCH == "alpha" ||
 		runtime.GOARCH == "arm" || runtime.GOARCH == "arm64" ||
-		runtime.GOARCH == "riscv64" || runtime.GOARCH == "wasm" ||
-		runtime.GOARCH == "ppc64le" || runtime.GOARCH == "loong64" ||
-		runtime.GOARCH == "mipsle" || runtime.GOARCH == "mips64le"
+		runtime.GOARCH == "loong64" || runtime.GOARCH == "mipsle" ||
+		runtime.GOARCH == "mips64le" || runtime.GOARCH == "mips64p32le" ||
+		runtime.GOARCH == "nios2" || runtime.GOARCH == "ppc64le" ||
+		runtime.GOARCH == "riscv" || runtime.GOARCH == "riscv64" ||
+		runtime.GOARCH == "sh" || runtime.GOARCH == "wasm" ||
+		runtime.GOARCH == "wasm32"
 
+	// go.dev/src/cmd/compile/internal/ssa/config.go
 	unalignedOK = false ||
 		runtime.GOARCH == "386" || runtime.GOARCH == "amd64" ||
 		runtime.GOARCH == "arm64" || runtime.GOARCH == "loong64" ||
 		runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le" ||
-		runtime.GOARCH == "s390x" || runtime.GOARCH == "wasm"
+		runtime.GOARCH == "s390x" || runtime.GOARCH == "wasm" ||
+		runtime.GOARCH == "wasm32"
 )
 
 //go:nosplit
@@ -192,9 +204,3 @@ func atomic_memory_grow(mem *[]byte, delta, max int64) int64 {
 		}
 	}
 }
-
-//go:nosplit
-func i32(x int32) int32 { return x }
-
-//go:nosplit
-func i64(x int64) int64 { return x }

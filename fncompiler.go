@@ -3,6 +3,7 @@ package main
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,12 @@ type funcCompiler struct {
 	blocks stack[funcBlock]
 	labels int
 	temps  int
+
+	memSlice    *ast.ParenExpr
+	memReloads  []memReload
+	memReads    int
+	memFirstTop int
+	memLastTop  int
 
 	provided bool
 }
@@ -39,6 +46,9 @@ type stackEntry struct {
 
 // Materializes all pending entryExpr and entryCond entries on the stack into temps.
 func (fn *funcCompiler) flush() {
+	if fn.blocks.top().unreachable {
+		return
+	}
 	for i := range fn.stack {
 		e := &fn.stack[i]
 		switch e.kind {
@@ -132,7 +142,7 @@ func (fn *funcCompiler) branch(n uint64) (stmts []ast.Stmt) {
 // Returns an expression that loads a byte from memory (an l-value).
 func (fn *funcCompiler) load8(offset uint64) ast.Expr {
 	return &ast.IndexExpr{
-		X:     fn.memory.selector,
+		X:     fn.mem(),
 		Index: fn.popAddr(offset)}
 }
 
@@ -142,10 +152,9 @@ func (fn *funcCompiler) load(typ string, offset uint64) (expr ast.Expr) {
 	bits := typ[len(typ)-2:]
 
 	// Load as unsigned, little-endian.
-	fn.helpers.add("load" + bits)
 	expr = &ast.CallExpr{
 		Fun:  newID("load" + bits),
-		Args: []ast.Expr{fn.memory.selector, addr}}
+		Args: []ast.Expr{fn.mem(), addr}}
 
 	switch {
 	case strings.HasPrefix(typ, "float"):
@@ -177,14 +186,16 @@ func (fn *funcCompiler) store(typ string, offset uint64) ast.Stmt {
 	}
 
 	// Store as unsigned, little-endian.
-	fn.helpers.add("store" + bits)
 	return &ast.ExprStmt{X: &ast.CallExpr{
 		Fun:  newID("store" + bits),
-		Args: []ast.Expr{fn.memory.selector, addr, val}}}
+		Args: []ast.Expr{fn.mem(), addr, val}}}
 }
 
 // Pushes expr (a literal, constant or materialized temporary) to the value stack.
 func (fn *funcCompiler) pushConst(expr ast.Expr) {
+	if fn.blocks.top().unreachable {
+		return
+	}
 	fn.stack.append(stackEntry{expr: expr, kind: entryConst})
 }
 
@@ -299,17 +310,17 @@ func (fn *funcCompiler) popAddr(offset uint64) ast.Expr {
 
 	// Ensures wrap-around traps correctly.
 	if fn.memory.is64 {
-		fn.helpers.add("p64")
-		addr = convert(addr, "p64")
+		addr = convert(addr, "ptr64")
+	} else if *unsafe || offset != 0 {
+		// Widen so inlined accesses share a type for bounds-check proofs.
+		addr = convert(addr, "uint32", "uint64")
 	} else {
+		// Keep safe zero-offset addresses uint32.
+		// Remove this branch once safe helpers inline (#69).
 		addr = convert(addr, "uint32")
 	}
 	if offset == 0 {
 		return addr
-	}
-
-	if !fn.memory.is64 {
-		addr = convert(addr, "uint64")
 	}
 	return &ast.BinaryExpr{Op: token.ADD, X: addr, Y: uintLit(offset)}
 }
@@ -389,11 +400,16 @@ func (fn *funcCompiler) bitOp(name string) {
 
 // Executes a unary float64 math call.
 func (fn *funcCompiler) uniMath64(name string) {
-	fn.pushPure(&ast.CallExpr{
+	var call ast.Expr = &ast.CallExpr{
 		Fun: &ast.SelectorExpr{
 			X:   newID("math"),
 			Sel: newID(name)},
-		Args: []ast.Expr{fn.pop()}})
+		Args: []ast.Expr{fn.pop()}}
+	// Bitwise abs preserves NaN payloads; rounding and sqrt must canonicalize NaNs.
+	if *nanbox && name != "Abs" {
+		call = &ast.CallExpr{Fun: newID("f64_canon"), Args: []ast.Expr{call}}
+	}
+	fn.pushPure(call)
 }
 
 // Executes a binary float64 math call.
@@ -409,13 +425,16 @@ func (fn *funcCompiler) binMath64(name string) {
 
 // Executes a unary float32 math call.
 func (fn *funcCompiler) uniMath32(name string) {
-	fn.pushPure(
-		convert(&ast.CallExpr{
-			Fun: &ast.SelectorExpr{
-				X:   newID("math"),
-				Sel: newID(name)},
-			Args: []ast.Expr{convert(fn.pop(), "float64")},
-		}, "float32"))
+	var call = convert(&ast.CallExpr{
+		Fun: &ast.SelectorExpr{
+			X:   newID("math"),
+			Sel: newID(name)},
+		Args: []ast.Expr{convert(fn.pop(), "float64")},
+	}, "float32")
+	if *nanbox {
+		call = &ast.CallExpr{Fun: newID("f32_canon"), Args: []ast.Expr{call}}
+	}
+	fn.pushPure(call)
 }
 
 // Executes a Float32bits call.
@@ -460,7 +479,6 @@ func (fn *funcCompiler) float64frombits() {
 
 // Executes a unary helper call.
 func (fn *funcCompiler) uniHelper(name string) {
-	fn.helpers.add(name)
 	fn.pushPureIf(pureHelpers.has(name),
 		&ast.CallExpr{
 			Fun:  newID(name),
@@ -469,7 +487,6 @@ func (fn *funcCompiler) uniHelper(name string) {
 
 // Executes a binary helper call.
 func (fn *funcCompiler) binHelper(name string) {
-	fn.helpers.add(name)
 	y := fn.pop()
 	x := fn.pop()
 	fn.pushPureIf(pureHelpers.has(name),
@@ -483,13 +500,9 @@ func (fn *funcCompiler) divHelper(typ string) {
 	y := fn.pop()
 	x := fn.pop()
 	if v, ok := islit(y, typ); !ok {
-		name := typ + "_div_s"
-		fn.helpers.add(name)
-		fn.push(&ast.CallExpr{Fun: newID(name), Args: []ast.Expr{x, y}})
+		fn.push(&ast.CallExpr{Fun: newID(typ + "_div_s"), Args: []ast.Expr{x, y}})
 	} else if v == -1 {
-		name := typ + "_neg_s"
-		fn.helpers.add(name)
-		fn.push(&ast.CallExpr{Fun: newID(name), Args: []ast.Expr{x}})
+		fn.push(&ast.CallExpr{Fun: newID(typ + "_neg_s"), Args: []ast.Expr{x}})
 	} else {
 		fn.pushPureIf(v != 0, &ast.BinaryExpr{Op: token.QUO, X: x, Y: y})
 	}
@@ -503,7 +516,6 @@ func (fn *funcCompiler) bitHelper(name string) {
 
 	v, ok := islit(y, typ)
 	if !ok {
-		fn.helpers.add(name)
 		fn.pushPureIf(pureHelpers.has(name),
 			&ast.CallExpr{
 				Fun:  newID(name),
@@ -596,7 +608,110 @@ func (fn *funcCompiler) newLabel() *ast.Ident {
 	return id
 }
 
+const loopWeight = 8
+
+func (fn *funcCompiler) inLoop() bool {
+	for i := range fn.blocks {
+		if fn.blocks[i].loopPos != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type memReload struct {
+	body      *ast.BlockStmt
+	pos       int
+	topIdx    int
+	prevReads int
+	inLoop    bool
+}
+
+func (fn *funcCompiler) mem() ast.Expr {
+	if *noopt || fn.blocks.top().unreachable {
+		return fn.memory.selector
+	}
+	if fn.memSlice == nil {
+		fn.memSlice = &ast.ParenExpr{X: fn.memory.selector}
+	}
+	topIdx := len(fn.blocks[0].body.List)
+	if len(fn.blocks) > 1 {
+		topIdx--
+	}
+	if fn.memReads == 0 {
+		fn.memFirstTop = topIdx
+	}
+	if fn.inLoop() {
+		fn.memReads += loopWeight
+	} else {
+		fn.memReads += 1
+	}
+	fn.memLastTop = topIdx
+	return fn.memSlice
+}
+
+func (fn *funcCompiler) memMayGrow() {
+	blk := fn.blocks.top()
+	if *noopt || fn.memory == nil || blk.unreachable {
+		return
+	}
+	fn.memReloads = append(fn.memReloads, memReload{
+		body:      blk.body,
+		pos:       len(blk.body.List),
+		topIdx:    len(fn.blocks[0].body.List) - 1,
+		prevReads: fn.memReads,
+		inLoop:    fn.inLoop(),
+	})
+}
+
+func (fn *funcCompiler) memFinish() {
+	if fn.memReads == 0 {
+		return
+	}
+
+	cost := 1
+	var reloads []memReload
+	for _, r := range fn.memReloads {
+		// Skip reloads before the definition, and after the last use:
+		// only a loop can reach a use that comes earlier.
+		if fn.memFirstTop <= r.topIdx && r.topIdx <= fn.memLastTop &&
+			(r.inLoop || r.prevReads < fn.memReads) {
+			if r.inLoop {
+				cost += loopWeight
+			} else {
+				cost += 1
+			}
+			reloads = append(reloads, r)
+		}
+	}
+	if cost >= fn.memReads {
+		return
+	}
+
+	mem := newID("mem")
+	fn.memSlice.X = mem
+
+	// Backwards, so positions stay valid.
+	for _, r := range slices.Backward(reloads) {
+		r.body.List = slices.Insert(r.body.List, r.pos, ast.Stmt(&ast.AssignStmt{
+			Tok: token.ASSIGN,
+			Lhs: []ast.Expr{mem},
+			Rhs: []ast.Expr{fn.memory.selector},
+		}))
+	}
+
+	// Define at the top level, before the statement with the first use.
+	top := fn.blocks[0].body
+	top.List = slices.Insert(top.List, fn.memFirstTop, ast.Stmt(&ast.AssignStmt{
+		Tok: token.DEFINE,
+		Lhs: []ast.Expr{mem},
+		Rhs: []ast.Expr{fn.memory.selector},
+	}))
+}
+
 func (fn *funcCompiler) cleanup() {
+	fn.memFinish()
+
 	// Sanity checks.
 	passes.CheckMaterialized(fn.decl)
 
@@ -619,9 +734,6 @@ func (fn *funcCompiler) cleanup() {
 	passes.InlineGotoEnd(fn.decl)
 	passes.InlineGotoReturn(fn.decl)
 	passes.UnnestSimple(fn.decl)
-	if passes.RemoveReceiver(fn.decl) {
-		fn.call.(*ast.ParenExpr).X = fn.decl.Name
-	}
 }
 
 type funcBlock struct {

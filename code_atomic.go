@@ -14,8 +14,8 @@ func (t *translator) readOpcodeAtomic(fn *funcCompiler) error {
 
 	if code == 0x03 { // atomic.fence
 		_, err = t.in.ReadByte() // 0x00
-		fn.helpers.add("atomic_fence")
 		fn.emit(&ast.ExprStmt{X: &ast.CallExpr{Fun: newID("atomic_fence")}})
+		fn.memMayGrow()
 		return nil
 	}
 
@@ -170,16 +170,16 @@ func (t *translator) readOpcodeAtomic(fn *funcCompiler) error {
 	default:
 		return fmt.Errorf("unsupported opcode (atomic): 0xFE 0x%02X", code)
 	}
+	fn.memMayGrow()
 	return nil
 }
 
 func (fn *funcCompiler) atomicLoad(typ, name string, offset uint64) ast.Expr {
 	addr := fn.popAddr(offset)
 
-	fn.helpers.add(name)
 	return convert(&ast.CallExpr{
 		Fun:  newID(name),
-		Args: []ast.Expr{fn.memory.selector, addr},
+		Args: []ast.Expr{fn.mem(), addr},
 	}, typ)
 }
 
@@ -189,11 +189,9 @@ func (fn *funcCompiler) atomicStore(name string, offset uint64) ast.Stmt {
 	bits := name[strings.IndexAny(name, "0123456789"):]
 	val = convert(val, "uint"+bits)
 
-	fn.helpers.add(name)
-	fn.helpers.add("atomic_ptr" + bits)
 	return &ast.ExprStmt{X: &ast.CallExpr{
 		Fun:  newID(name),
-		Args: []ast.Expr{fn.memory.selector, addr, val},
+		Args: []ast.Expr{fn.mem(), addr, val},
 	}}
 }
 
@@ -203,11 +201,9 @@ func (fn *funcCompiler) atomicRmw(typ, name string, offset uint64) ast.Expr {
 	bits := name[strings.IndexAny(name, "0123456789"):]
 	val = convert(val, "uint"+bits)
 
-	fn.helpers.add(name)
-	fn.helpers.add("atomic_ptr" + bits)
 	return convert(&ast.CallExpr{
 		Fun:  newID(name),
-		Args: []ast.Expr{fn.memory.selector, addr, val},
+		Args: []ast.Expr{fn.mem(), addr, val},
 	}, typ)
 }
 
@@ -219,11 +215,9 @@ func (fn *funcCompiler) atomicCmpxchg(typ, name string, offset uint64) ast.Expr 
 	new = convert(new, "uint"+bits)
 	old = convert(old, "uint"+bits)
 
-	fn.helpers.add(name)
-	fn.helpers.add("atomic_ptr" + bits)
 	return convert(&ast.CallExpr{
 		Fun:  newID(name),
-		Args: []ast.Expr{fn.memory.selector, addr, old, new},
+		Args: []ast.Expr{fn.mem(), addr, old, new},
 	}, typ)
 }
 
@@ -231,13 +225,11 @@ func (fn *funcCompiler) atomicNotify(name string, offset uint64) ast.Expr {
 	count := fn.pop()
 	addr := fn.popAddr(offset)
 
-	fn.helpers.add(name)
-	fn.helpers.add("atomic_waiters")
-	fn.helpers.add("atomic_ptr32")
+	fn.memory.waiters = true
 	return &ast.CallExpr{
 		Fun: newID(name),
 		Args: []ast.Expr{
-			fn.memory.selector, addr, count,
+			fn.mem(), addr, count,
 			modSel(newID("waiters"))}}
 }
 
@@ -248,13 +240,10 @@ func (fn *funcCompiler) atomicWait(name string, offset uint64) ast.Expr {
 	bits := name[strings.IndexAny(name, "0123456789"):]
 	exp = convert(exp, "uint"+bits)
 
-	fn.helpers.add(name)
-	fn.helpers.add("atomic_wait")
-	fn.helpers.add("atomic_waiters")
-	fn.helpers.add("atomic_ptr" + bits)
+	fn.memory.waiters = true
 	return &ast.CallExpr{
 		Fun: newID(name),
 		Args: []ast.Expr{
-			fn.memory.selector, addr, exp, timeout,
+			fn.mem(), addr, exp, timeout,
 			modSel(newID("waiters"))}}
 }
